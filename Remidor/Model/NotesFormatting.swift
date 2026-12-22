@@ -30,6 +30,19 @@ enum NotesFormatting {
         return Edit(range: NSRange(location: caret, length: 0), replacement: "\n" + bullet.indent + bullet.marker + " ")
     }
 
+    /// The edit that turns a `*` or `-` at the start of a line into a bullet when the space after it is typed.
+    /// Nil anywhere else, so ordinary typing is left alone.
+    static func bulletEditForSpace(in text: String, caret: Int) -> Edit? {
+        let ns = text as NSString
+        guard caret >= 0, caret <= ns.length else { return nil }
+        let lineStart = ns.lineRange(for: NSRange(location: caret, length: 0)).location
+        let before = ns.substring(with: NSRange(location: lineStart, length: caret - lineStart))
+        let indent = String(before.prefix { $0 == " " || $0 == "\t" })
+        let tail = before.dropFirst(indent.count)
+        guard tail.count == 1, tail == "*" || tail == "-" else { return nil }
+        return Edit(range: NSRange(location: lineStart + (indent as NSString).length, length: 1), replacement: "• ")
+    }
+
     /// The notes as shown when not being edited: `* ` and `- ` bullets drawn as `• `.
     static func displayed(_ text: String) -> String {
         text.replacingOccurrences(of: #"(?m)^([ \t]*)[*-] "#, with: "$1• ", options: .regularExpression)

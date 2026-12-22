@@ -5,6 +5,7 @@
 //  Created by n9ine on 23.10.2026.
 //
 
+import AppKit
 import SwiftUI
 
 /// One reminder in the list: a completion ring, title, due date and tags. It expands to show the
@@ -61,7 +62,7 @@ struct TaskRow: View {
                 }
             }
         }
-        .background(RoundedRectangle(cornerRadius: 7).fill(highlighted ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovering ? 0.08 : 0)))
+        .rowSurface(highlighted: highlighted, hovering: hovering)
         .padding(.leading, CGFloat(item.depth) * 20)
         // Reports the pointer as it moves, not only when it enters. Entering while the row is still
         // opening or closing can go unnoticed, which used to leave the row stuck shut.
@@ -71,27 +72,27 @@ struct TaskRow: View {
             case .ended: hovering = false
             }
         }
-        .contextMenu { contextMenu }
         .animation(Motion.reveal, value: confirmingDelete)
         .animation(Motion.reveal, value: editing)
         .onChange(of: editing) { _, now in onEditing(now) }
         .animation(.snappy(duration: 0.3), value: hovering)
         .animation(.snappy(duration: 0.3), value: highlighted)
         .animation(Motion.reveal, value: showsFull)
-        .task(id: hovering) {
-            guard hovering else {
-                showsFull = false
+        .task(id: hovering || highlighted) {
+            guard hovering || highlighted else {
+                // Keep the row still under an open menu; it collapses when the menu closes if the pointer left.
+                if !MenuActivity.shared.isTracking { showsFull = false }
                 return
             }
-            // The details open once the pointer has rested a while, and never while the list is being scrolled.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(750))
-                if Task.isCancelled { return }
-                if ScrollActivity.shared.isIdle(for: 0.4) {
-                    showsFull = true
-                    return
-                }
+            // The details open once the pointer has rested a while, and never while the list is being scrolled
+            // or a menu is open.
+            if await RestTimer.waitUntilRested() {
+                guard hovering || highlighted else { return }
+                showsFull = true
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            if !hovering, !highlighted, showsFull { showsFull = false }
         }
     }
 
@@ -146,6 +147,8 @@ struct TaskRow: View {
         .contentShape(Rectangle())
         // A click edits once the details are open, and otherwise goes on to the timer.
         .onTapGesture { if showsFull { beginEditing(.title) } else { start() } }
+        // Kept on the header, which stays put while the details grow below it, so the menu doesn't move with them.
+        .contextMenu { contextMenu }
     }
 
     @ViewBuilder private var caption: some View {

@@ -646,17 +646,24 @@ final class TaskModel {
         }
     }
 
-    /// Moves a reminder to another list.
+    /// Moves a reminder to another list. A sub-task leaves its parent, and a parent takes its sub-tasks
+    /// along, completed ones included.
     func move(_ item: ReminderItem, toListID id: String) {
         guard item.listID != id else { return }
-        // A sub-task can't stay a sub-task in another list.
-        if item.parentID != nil, !detach(item) {
-            report("Couldn't move “\(item.title)”.")
+        guard let reminder = reminder(withID: item.id), let target = calendar(withID: id) else {
+            report("That reminder or list no longer exists.")
             scheduleRefresh()
             return
         }
-        guard let reminder = reminder(withID: item.id), let target = calendar(withID: id) else {
-            report("That reminder or list no longer exists.")
+        let subtasks = storedSubtasks(of: reminder)
+        // A sub-task can't stay a sub-task in another list, and EventKit won't move a parent with sub-tasks
+        // on its own, so both go through one ReminderKit save.
+        if item.parentID != nil || !subtasks.isEmpty {
+            guard ReminderKit.move(reminder, subtasks: subtasks, to: target, in: store) else {
+                report("Couldn't move “\(item.title)”.")
+                scheduleRefresh()
+                return
+            }
             scheduleRefresh()
             return
         }
@@ -666,15 +673,25 @@ final class TaskModel {
             scheduleRefresh()
             return
         }
-        // Sub-tasks go along with their parent.
-        var stuck = 0
-        for child in openItems where child.parentID == item.id {
-            guard let stored = self.reminder(withID: child.id) else { stuck += 1; continue }
-            stored.calendar = target
-            if !save(stored, action: "move") { stuck += 1 }
-        }
-        if stuck > 0 { report("Moved “\(item.title)”, but \(stuck) of its sub-tasks stayed behind.") }
         scheduleRefresh()
+    }
+
+    /// The stored sub-tasks of a reminder, completed ones included, in the order the list shows them.
+    private func storedSubtasks(of reminder: EKReminder) -> [EKReminder] {
+        let ids = ReminderKit.subtaskIdentifiers(of: reminder)
+        guard !ids.isEmpty else { return [] }
+        var rank: [String: Int] = [:]
+        for section in sections {
+            for item in section.items where rank[item.id] == nil { rank[item.id] = rank.count }
+        }
+        return ids.enumerated().compactMap { index, id -> (EKReminder, Int)? in
+            guard let child = self.reminder(withID: id) else { return nil }
+            return (child, index)
+        }.sorted { first, second in
+            let firstRank = rank[first.0.calendarItemIdentifier] ?? Int.max
+            let secondRank = rank[second.0.calendarItemIdentifier] ?? Int.max
+            return firstRank != secondRank ? firstRank < secondRank : first.1 < second.1
+        }.map(\.0)
     }
 
     /// Puts a reminder next to another one of the same list, and switches that list to manual order so
@@ -790,13 +807,21 @@ final class TaskModel {
             scheduleRefresh()
             return
         }
-        if !ReminderKit.move(reminder, toSection: sectionID, in: calendar, in: store) {
+        let subtaskIDs = storedSubtasks(of: reminder).map(\.calendarItemIdentifier)
+        guard ReminderKit.move(reminder, toSection: sectionID, in: calendar, in: store) else {
             report("Couldn't move “\(item.title)” to that section.")
+            scheduleRefresh()
+            return
         }
-        // Sub-tasks stay with their parent.
-        for child in openItems where child.parentID == item.id {
-            if let stored = self.reminder(withID: child.id) { _ = ReminderKit.move(stored, toSection: sectionID, in: calendar, in: store) }
+        // Sub-tasks stay with their parent, completed ones too.
+        var stuck = 0
+        for id in subtaskIDs {
+            guard let stored = self.reminder(withID: id), ReminderKit.move(stored, toSection: sectionID, in: calendar, in: store) else {
+                stuck += 1
+                continue
+            }
         }
+        if stuck > 0 { report("Moved “\(item.title)”, but \(stuck) of its sub-tasks stayed behind.") }
         scheduleRefresh()
     }
 
@@ -871,9 +896,11 @@ final class TaskModel {
         scheduleRefresh()
     }
 
-    /// Whether a reminder has open sub-tasks of its own.
+    /// Whether a reminder has sub-tasks of its own, completed ones included.
     func hasSubtasks(_ item: ReminderItem) -> Bool {
-        openItems.contains { $0.parentID == item.id }
+        if openItems.contains(where: { $0.parentID == item.id }) { return true }
+        guard let reminder = reminder(withID: item.id) else { return false }
+        return !ReminderKit.subtaskIdentifiers(of: reminder).isEmpty
     }
 
     /// How many open sub-tasks a reminder has, shown or not.
@@ -1310,7 +1337,11 @@ final class TaskModel {
     // MARK: EventKit helpers
 
     private func reminder(withID id: String) -> EKReminder? {
-        store.calendarItem(withIdentifier: id) as? EKReminder
+        if let reminder = store.calendarItem(withIdentifier: id) as? EKReminder { return reminder }
+        // ReminderKit object ids are upper-cased, while EventKit can keep another spelling.
+        let upper = id.uppercased()
+        guard let known = openItems.first(where: { $0.id.uppercased() == upper }) else { return nil }
+        return store.calendarItem(withIdentifier: known.id) as? EKReminder
     }
 
     private func calendar(withID id: String?) -> EKCalendar? {

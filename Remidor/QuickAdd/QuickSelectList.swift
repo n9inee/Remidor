@@ -5,6 +5,7 @@
 //  Created by n9ine on 23.10.2026.
 //
 
+import AppKit
 import SwiftUI
 
 /// A row under the quick-add box: the "Add …" row or a reminder to pick.
@@ -53,7 +54,6 @@ struct QuickSelectList: View {
         case list(ReminderList)
         case section(title: String, key: String)
         case row(index: Int, row: QuickRow)
-        case details(ReminderItem, key: String)
         /// "Overdue" over what is late in a smart list, with its Reschedule button.
         case overdue(ReminderList)
         case editor(ReminderItem, key: String)
@@ -67,7 +67,6 @@ struct QuickSelectList: View {
             case .list(let list): "list-" + list.id
             case .section(_, let key): "section-" + key
             case .row(_, let row): row.id
-            case .details(_, let key): "details-" + key
             }
         }
     }
@@ -102,7 +101,6 @@ struct QuickSelectList: View {
                 result.append(.confirmDelete(item, key: key))
             } else {
                 result.append(.row(index: index, row: row))
-                if expanded.contains(key) { result.append(.details(item, key: key)) }
             }
         }
         return result
@@ -110,25 +108,6 @@ struct QuickSelectList: View {
 
     /// Which row's details are open: a task shown twice opens each copy on its own.
     private func rowKey(_ item: ReminderItem, _ list: ReminderList) -> String { QuickRow.key(of: item, in: list) }
-
-    private func detailsOpen(_ row: QuickRow) -> Bool {
-        if case .task(let item, let list) = row { return expanded.contains(rowKey(item, list)) }
-        return false
-    }
-
-    private func toggleDetails(_ row: QuickRow) {
-        guard case .task(let item, let list) = row else { return }
-        let key = rowKey(item, list)
-        if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
-    }
-
-    /// The reminders shown under one smart list. Its Reschedule button moves the late ones among them.
-    private func shownItems(in list: ReminderList) -> [ReminderItem] {
-        rows.compactMap { row in
-            if case .task(let item, let rowList) = row, rowList.id == list.id { return item }
-            return nil
-        }
-    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -168,16 +147,14 @@ struct QuickSelectList: View {
                             }
                             .padding(.horizontal, 8).padding(.top, 4)
                         case .row(let index, let row):
-                            QuickRowView(row: row, selected: index == selection, height: rowHeight, detailsOpen: detailsOpen(row),
+                            QuickRowView(model: model, row: row, selected: index == selection, height: rowHeight,
+                                         detailsOpen: detailsBinding(for: row),
                                          folded: row.item.map { model.collapsedParentIDs.contains($0.id) } ?? false,
-                                         onComplete: onComplete, onToggleDetails: { toggleDetails(row) },
-                                         onToggleFold: { if let item = row.item { model.toggleSubtasks(of: item) } })
+                                         onActivate: { selection = index; onActivate(row) },
+                                         onComplete: onComplete,
+                                         onToggleFold: { if let item = row.item { model.toggleSubtasks(of: item) } },
+                                         menu: { AnyView(menu(for: row)) })
                                 .id(row.id)
-                                .onTapGesture {
-                                    selection = index
-                                    onActivate(row)
-                                }
-                                .contextMenu { menu(for: row) }
                         case .editor(let item, let key):
                             TaskEditor(item: item, model: model) {
                                 editing.remove(key)
@@ -191,11 +168,6 @@ struct QuickSelectList: View {
                                 onRefocus()
                             }
                             .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                        case .details(let item, _):
-                            TaskDetails(item: item, model: model)
-                                .padding(.leading, 34).padding(.trailing, 8).padding(.bottom, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .transition(.reveal)
                         }
                     }
                 }
@@ -213,6 +185,25 @@ struct QuickSelectList: View {
             }
         }
     }
+
+    private func detailsBinding(for row: QuickRow) -> Binding<Bool> {
+        Binding {
+            guard case .task(let item, let list) = row else { return false }
+            return expanded.contains(rowKey(item, list))
+        } set: { shown in
+            guard case .task(let item, let list) = row else { return }
+            let key = rowKey(item, list)
+            if shown { expanded.insert(key) } else { expanded.remove(key) }
+        }
+    }
+
+    /// The reminders shown under one smart list. Its Reschedule button moves the late ones among them.
+    private func shownItems(in list: ReminderList) -> [ReminderItem] {
+        rows.compactMap { row in
+            if case .task(let item, let rowList) = row, rowList.id == list.id { return item }
+            return nil
+        }
+    }
 }
 
 extension QuickSelectList {
@@ -222,7 +213,9 @@ extension QuickSelectList {
             let key = rowKey(item, list)
             Button("Open") { model.openInReminders(item) }
             Button("Edit") { editing.insert(key) }
-            Button(expanded.contains(key) ? "Hide Details" : "Details") { toggleDetails(row) }
+            Button(expanded.contains(key) ? "Hide Details" : "Details") {
+                if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
+            }
             Divider()
             ReminderAttributeMenus(item: item, model: model)
             Divider()
@@ -233,16 +226,19 @@ extension QuickSelectList {
 
 /// One row of the pick list, with its completion ring and details.
 private struct QuickRowView: View {
+    let model: TaskModel
     let row: QuickRow
     let selected: Bool
     let height: CGFloat
-    var detailsOpen = false
+    @Binding var detailsOpen: Bool
     var folded = false
+    let onActivate: () -> Void
     let onComplete: (ReminderItem) -> Void
-    var onToggleDetails: () -> Void = {}
     var onToggleFold: () -> Void = {}
+    let menu: () -> AnyView
 
     @State private var hovering = false
+    @State private var suppressAutoExpand = false
 
     /// The first lines of the notes, unless the details are open and show them in full.
     private func preview(of item: ReminderItem) -> [String] {
@@ -250,42 +246,81 @@ private struct QuickRowView: View {
     }
 
     var body: some View {
-        // The highlighted row uses the accent colour with white text, like a native menu.
-        let primary: Color = selected ? .white : .primary
-        let secondary: Color = selected ? .white.opacity(0.8) : .secondary
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            if case .task(let item, _) = row {
+                Reveal(shown: detailsOpen) {
+                    TaskDetails(item: item, model: model)
+                        .padding(.leading, 34).padding(.trailing, 8).padding(.bottom, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .rowSurface(highlighted: selected, hovering: hovering)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                if !hovering { hovering = true }
+            case .ended:
+                hovering = false
+                suppressAutoExpand = false
+            }
+        }
+        .onChange(of: selected) { _, now in
+            if !now { suppressAutoExpand = false }
+        }
+        .animation(.snappy(duration: 0.3), value: hovering)
+        .animation(.snappy(duration: 0.3), value: selected)
+        .animation(Motion.reveal, value: detailsOpen)
+        .task(id: hovering || selected) {
+            guard hovering || selected else {
+                if !MenuActivity.shared.isTracking { detailsOpen = false }
+                return
+            }
+            guard !detailsOpen, !suppressAutoExpand else { return }
+            if await RestTimer.waitUntilRested() {
+                guard hovering || selected, !suppressAutoExpand else { return }
+                detailsOpen = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            if !hovering, !selected, detailsOpen { detailsOpen = false }
+        }
+    }
 
+    private var header: some View {
         HStack(spacing: 6) {
             switch row {
             case .add(let title):
                 Image(systemName: "plus.circle.fill")
-                    .foregroundStyle(selected ? .white : Color.accentColor)
+                    .foregroundStyle(Color.accentColor)
                     .frame(width: 12)
-                Text("Add “\(title)”").lineLimit(1).foregroundStyle(primary)
+                Text("Add “\(title)”").lineLimit(1).foregroundStyle(.primary)
                 Spacer(minLength: 0)
-                Text("↩").foregroundStyle(secondary)
+                Text("↩").foregroundStyle(.secondary)
             case .task(let item, _):
                 Color.clear.frame(width: CGFloat(item.depth) * 16, height: 1)
-                CompletionRing(color: selected ? .white : item.listColor, checkColor: selected ? .accentColor : .white,
-                               size: 12, hitSize: 20, label: "Mark “\(item.title)” as done") { onComplete(item) }
+                CompletionRing(color: item.listColor, size: 12, hitSize: 20, label: "Mark “\(item.title)” as done") { onComplete(item) }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(rowTitle(item, markColor: selected ? .white : item.listColor))
-                        .lineLimit(1).truncationMode(.tail).foregroundStyle(primary)
-                    NotesPreview(lines: preview(of: item), color: secondary)
+                    Text(rowTitle(item, markColor: item.listColor))
+                        .lineLimit(1).truncationMode(.tail).foregroundStyle(.primary)
+                    NotesPreview(lines: preview(of: item), color: .secondary)
                 }
                 Spacer(minLength: 0)
                 if item.isFlagged {
-                    Image(systemName: "flag.fill").font(.caption).foregroundStyle(selected ? .white : .orange)
+                    Image(systemName: "flag.fill").font(.caption).foregroundStyle(.orange)
                 }
                 if let due = dueText(item) {
                     Text(due)
                         .font(.caption)
-                        .foregroundStyle(selected ? Color.white.opacity(0.9) : (isOverdue(item) ? .red : secondary))
+                        .foregroundStyle(isOverdue(item) ? .red : .secondary)
                 }
                 if item.childCount > 0 {
                     Button(action: onToggleFold) {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(secondary)
+                            .foregroundStyle(.secondary)
                             .rotationEffect(.degrees(folded ? -90 : 0))
                             .frame(width: 20, height: 22)
                             .contentShape(Rectangle())
@@ -295,10 +330,18 @@ private struct QuickRowView: View {
                     .accessibilityLabel(folded ? "Show \(item.childCount) sub-tasks" : "Hide \(item.childCount) sub-tasks")
                 }
                 if hovering || selected || detailsOpen || item.notes != nil || item.url != nil || !item.tags.isEmpty {
-                    Button(action: onToggleDetails) {
+                    Button {
+                        if detailsOpen {
+                            suppressAutoExpand = true
+                            detailsOpen = false
+                        } else {
+                            suppressAutoExpand = false
+                            detailsOpen = true
+                        }
+                    } label: {
                         Image(systemName: detailsOpen ? "info.circle.fill" : "info.circle")
                             .font(.system(size: 13))
-                            .foregroundStyle(secondary)
+                            .foregroundStyle(.secondary)
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
@@ -309,10 +352,9 @@ private struct QuickRowView: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: height + NotesPreview.height(for: row.item.map(preview(of:)) ?? []))
-        .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Color.accentColor : .clear))
+        .frame(height: height + NotesPreview.height(for: row.item.map(preview(of:)) ?? []), alignment: .leading)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .animation(.snappy(duration: 0.2), value: selected)
+        .onTapGesture(perform: onActivate)
+        .contextMenu { menu() }
     }
 }

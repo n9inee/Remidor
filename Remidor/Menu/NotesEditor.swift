@@ -67,6 +67,16 @@ struct NotesEditor: NSViewRepresentable {
             parent.onEnd()
         }
 
+        /// A space typed after `*` or `-` at the start of a line makes it a bullet, as in Notes.
+        func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            guard replacementString == " ", affectedCharRange.length == 0,
+                  let edit = NotesFormatting.bulletEditForSpace(in: textView.string, caret: affectedCharRange.location) else { return true }
+            if textView.shouldChangeText(in: edit.range, replacementString: edit.replacement) {
+                textView.insertText(edit.replacement, replacementRange: edit.range)
+            }
+            return false
+        }
+
         /// A new line that carries a bullet list on. False on a line that isn't a bullet.
         private func newLine(in view: NSTextView) -> Bool {
             let selection = view.selectedRange()

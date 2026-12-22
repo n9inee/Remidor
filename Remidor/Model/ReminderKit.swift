@@ -222,6 +222,63 @@ enum ReminderKit {
         return unsafeBitCast(implementation, to: Function.self)(target, sel, argument, &error) as? NSObject
     }
 
+    /// The identifiers of a reminder's sub-tasks, completed ones included.
+    nonisolated static func subtaskIdentifiers(of reminder: EKReminder) -> [String] {
+        guard let rem = reminderObject(of: reminder),
+              let context = object(rem, "subtaskContext") else { return [] }
+        var ids: [String] = []
+        var seen = Set<String>()
+
+        func append(_ id: String?) {
+            guard let id, seen.insert(id).inserted else { return }
+            ids.append(id)
+        }
+
+        let fetch = NSSelectorFromString("fetchRemindersWithError:")
+        if context.responds(to: fetch), let implementation = context.method(for: fetch) {
+            typealias Fetch = @convention(c) (AnyObject, Selector, AutoreleasingUnsafeMutablePointer<NSError?>) -> AnyObject?
+            var error: NSError?
+            if let children = unsafeBitCast(implementation, to: Fetch.self)(context, fetch, &error) as? [NSObject] {
+                for child in children { append(object(child, "remObjectID").flatMap { firstUUID(in: "\($0)") }) }
+            }
+        }
+
+        let completed = NSSelectorFromString("fetchObjectIDsOfCompletedSubtasksWithError:")
+        if context.responds(to: completed), let implementation = context.method(for: completed) {
+            typealias Fetch = @convention(c) (AnyObject, Selector, AutoreleasingUnsafeMutablePointer<NSError?>) -> AnyObject?
+            var error: NSError?
+            if let children = unsafeBitCast(implementation, to: Fetch.self)(context, completed, &error) as? [NSObject] {
+                for child in children { append(firstUUID(in: "\(child)")) }
+            }
+        }
+
+        return ids
+    }
+
+    /// Moves a reminder to another list together with its sub-tasks, completed ones included, keeping each
+    /// parent link. The reminder itself becomes top-level, so a sub-task leaves its parent by the same move.
+    /// EventKit won't move a reminder with sub-tasks on its own: it refuses a parent whose sub-tasks are in
+    /// another list.
+    nonisolated static func move(_ reminder: EKReminder, subtasks: [EKReminder], to calendar: EKCalendar, in store: EKEventStore) -> Bool {
+        let target = store.calendar(withIdentifier: calendar.calendarIdentifier) ?? calendar
+        guard let rem = reminderObject(of: reminder),
+              let list = object(target, "backingObject").flatMap({ object($0, "REMObject") }),
+              let request = saveRequest(in: store),
+              let listChange = changeItem("updateList:", for: list, in: request),
+              let parentChange = changeItem("updateReminder:", for: rem, in: request) else { return false }
+        let reassignSelector = NSSelectorFromString("_reassignReminderChangeItem:withParentReminderChangeItem:")
+        guard listChange.responds(to: reassignSelector), let implementation = listChange.method(for: reassignSelector) else { return false }
+        typealias Reassign = @convention(c) (AnyObject, Selector, AnyObject, AnyObject?) -> Void
+        let reassign = unsafeBitCast(implementation, to: Reassign.self)
+        reassign(listChange, reassignSelector, parentChange, nil)
+        for subtask in subtasks {
+            guard let subRem = reminderObject(of: subtask),
+                  let subChange = changeItem("updateReminder:", for: subRem, in: request) else { return false }
+            reassign(listChange, reassignSelector, subChange, parentChange)
+        }
+        return commit(request)
+    }
+
     /// Makes a reminder the last sub-task of another one. Both must be in the same list, the parent must
     /// not be a sub-task itself, and the reminder must not have sub-tasks of its own.
     nonisolated static func makeSubtask(_ child: EKReminder, of parent: EKReminder, in store: EKEventStore) -> Bool {

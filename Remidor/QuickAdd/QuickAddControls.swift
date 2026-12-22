@@ -36,7 +36,7 @@ struct QuickAddControls: View {
     private var buttons: some View {
         HStack(spacing: 6) {
             Button { showCalendar.toggle() } label: {
-                Chip(icon: "calendar", label: dateLabel, active: draft.due != nil)
+                Chip(icon: "calendar", label: dateLabel, active: draft.due != nil, tint: .blue)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(draft.due == nil ? "Date" : "Date, \(dateLabel)")
@@ -50,7 +50,7 @@ struct QuickAddControls: View {
                 repeatChoice("Monthly", Recurrence(frequency: .monthly))
                 repeatChoice("Yearly", Recurrence(frequency: .yearly))
             } label: {
-                Chip(icon: "repeat", label: draft.recurrence?.shortLabel ?? "", active: draft.recurrence != nil)
+                Chip(icon: "repeat", label: draft.recurrence?.shortLabel ?? "", active: draft.recurrence != nil, tint: .teal)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .accessibilityLabel(draft.recurrence == nil ? "Repeat" : "Repeat, \(draft.recurrence?.shortLabel ?? "")")
@@ -62,7 +62,7 @@ struct QuickAddControls: View {
                 priorityChoice("Medium  !!", 5)
                 priorityChoice("High  !!!", 1)
             } label: {
-                Chip(icon: priorityLabel.isEmpty ? "exclamationmark.2" : nil, label: priorityLabel, active: !priorityLabel.isEmpty)
+                Chip(icon: priorityLabel.isEmpty ? "exclamationmark.2" : nil, label: priorityLabel, active: !priorityLabel.isEmpty, tint: .orange)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .help("Priority")
@@ -186,7 +186,7 @@ private struct Chip: View {
     let icon: String?
     let label: String
     let active: Bool
-    var tint: Color = .accentColor
+    var tint: Color = .blue
     @State private var hovering = false
 
     var body: some View {
